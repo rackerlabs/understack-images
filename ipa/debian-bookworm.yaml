@@ -1,4 +1,7 @@
 - imagename: ipa-debian-bookworm
+  environment:
+    DISTRO_NAME: 'debian'
+    DIB_RELEASE: 'bookworm'
   elements:
   - ironic-python-agent-ramdisk
   - debian-minimal

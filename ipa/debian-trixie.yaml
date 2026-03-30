@@ -1,0 +1,13 @@
+- imagename: ipa-debian-trixie
+  environment:
+    DISTRO_NAME: 'debian'
+    DIB_RELEASE: 'trixie'
+  elements:
+  - ironic-python-agent-ramdisk
+  - debian-minimal
+  - dynamic-login
+  - journal-to-console
+  - package-installs
+  - undercloud-ipa
+  - install-static
+  - undercloud-proliant-tools
