@@ -6,7 +6,7 @@ if [ ${DIB_DEBUG_TRACE:-0} -gt 0 ]; then
 fi
 set -e
 
-cat > /etc/sysctl.d/99-undercloud-ipa-sysctl-arp-ignore.conf <<EOF
+cat > /etc/sysctl.d/99-understack-ipa-sysctl-arp-ignore.conf <<EOF
 # arp_ignore - INTEGER
 #   Define different modes for sending replies in response to
 #   received ARP requests that resolve local target IP addresses:

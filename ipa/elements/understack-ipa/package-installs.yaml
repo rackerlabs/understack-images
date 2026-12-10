@@ -1,0 +1,13 @@
+inetutils-ping:
+inetutils-telnet:
+mtr-tiny:
+tcpdump:
+bind9-dnsutils:
+util-linux-extra:
+# Intel E810/ice Dynamic Device Personalization (DDP) package. Without it the
+# ice driver cannot find /lib/firmware/intel/ice/ddp/ice.pkg and drops every
+# E810 port into Safe Mode, which keeps the NIC firmware LLDP/DCBX agent
+# active (breaking host-side LLDP inspection and causing switch ports to
+# err-disable). Lives in Debian's non-free-firmware component, enabled via
+# DIB_DEBIAN_COMPONENTS in ipa/debian-trixie.yaml.
+firmware-intel-misc:

@@ -1,0 +1,110 @@
+---
+# Cut a release by pushing a signed tag on a commit on main:
+#
+#   git tag -s v2026.12.0 -m v2026.12.0 <commit>
+#   git push origin v2026.12.0
+#
+# The tag is checked (vYYYY.MM.N, signed and verified by GitHub, on main),
+# every image is built and tested, every file gets a signed build provenance
+# attestation, and a GitHub release is published with all of them attached.
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+
+      - name: Check the tag
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          [[ "$TAG" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]+$ ]] || fail "$TAG is not a vYYYY.MM.N tag"
+
+          read -r type sha < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" -q '.object.type + " " + .object.sha')
+          [ "$type" = tag ] || fail "$TAG is a lightweight tag; use git tag -s"
+          verified=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" -q '.verification.verified')
+          [ "$verified" = true ] || fail "GitHub could not verify the signature on $TAG"
+
+          commit=$(git rev-parse "$TAG^{commit}")
+          git merge-base --is-ancestor "$commit" origin/main || fail "$TAG ($commit) is not on main"
+          echo "Releasing $TAG from $commit"
+
+  build:
+    needs: tag
+    uses: ./.github/workflows/build.yaml
+    with:
+      retention-days: 3
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write      # sign the provenance attestation
+      attestations: write  # store it
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: image-*
+          path: release
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: release
+        run: |
+          sha256sum -- * > SHA256SUMS
+          # sha512 is Glance's default os_hash_algo; compare against an
+          # uploaded image's os_hash_value.
+          sha512sum -- * > SHA512SUMS
+          cat SHA256SUMS SHA512SUMS
+
+      # Signed SLSA build provenance for every file, checksums included: links
+      # each file's digest to this repo, this workflow and the tagged commit.
+      # README "Verifying a release" shows how to check it.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/*
+
+      - name: Release notes
+        run: |
+          # The latest published release; tags whose release failed are skipped.
+          previous=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
+          if [ -n "$previous" ]; then
+            gh release download "$previous" -p '*.manifest.json' -D previous \
+              || echo "no manifests on $previous"
+          fi
+          python3 scripts/release_notes.py release \
+            --previous previous --previous-tag "$previous" > notes.md
+          cat notes.md
+          echo "PREVIOUS=$previous" >> "$GITHUB_ENV"
+
+      - name: Publish
+        run: |
+          args=(--verify-tag --title "$TAG" --notes-file notes.md --generate-notes)
+          if [ -n "$PREVIOUS" ]; then
+            args+=(--notes-start-tag "$PREVIOUS")
+          fi
+          gh release create "$TAG" "${args[@]}" release/*

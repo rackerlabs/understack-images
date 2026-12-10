@@ -1,4 +1,4 @@
-undercloud-proliant-tools
+understack-proliant-tools
 ==============
 
 * This element can be used when building ironic-python-agent ramdisk.  It
