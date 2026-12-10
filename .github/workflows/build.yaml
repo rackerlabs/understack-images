@@ -75,7 +75,12 @@ jobs:
         run: tests/negative-control.sh "$IMAGE" out
 
       - name: Boot test
-        run: make "boot-test/$IMAGE" OUT=out
+        run: |
+          make "boot-test/$IMAGE" OUT=out
+          # A boot test that ran always leaves a serial log; fail if it was skipped.
+          if python3 scripts/images.py get "$IMAGE" boot_test >/dev/null 2>&1; then
+            test -s "out/$IMAGE.serial.log" || { echo "::error::boot test did not run"; exit 1; }
+          fi
 
       - name: Collect release files
         run: |

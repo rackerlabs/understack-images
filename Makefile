@@ -2,9 +2,11 @@ PYTHON ?= python3
 OUT ?= out
 IMAGES := $(shell $(PYTHON) scripts/images.py list)
 
-.PHONY: help list clean $(addprefix build/,$(IMAGES)) \
-	$(addprefix check/,$(IMAGES)) $(addprefix boot-test/,$(IMAGES)) \
-	$(addprefix test/,$(IMAGES))
+# Only the fixed targets are .PHONY: make never applies pattern rules
+# (build/%, check/%, ...) to .PHONY targets, so listing those here would turn
+# them into silent no-ops. No files are named build/IMAGE etc., so the pattern
+# targets always run anyway.
+.PHONY: help list clean
 
 help:
 	@echo "Images: $(IMAGES)"
@@ -25,6 +27,7 @@ check/%:
 	$(PYTHON) tests/check.py $* --dir $(OUT)
 
 boot-test/%:
+	@$(PYTHON) scripts/images.py get $* kind > /dev/null  # fail on unknown images
 	@case "$$($(PYTHON) scripts/images.py get $* boot_test 2>/dev/null)" in \
 	  ipa) $(PYTHON) tests/boot_ipa.py $* --dir $(OUT) ;; \
 	  esp) $(PYTHON) tests/boot_esp.py $* --dir $(OUT) ;; \
