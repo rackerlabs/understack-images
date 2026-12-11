@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
 """Read images.toml, the list of images this repo builds and publishes.
 
-Used as a module by the tests and as a CLI by the build scripts and CI:
+Used as a module by tests/check.py and as a CLI by scripts/build.sh and CI:
 
-    images.py list                 image names, one per line
-    images.py matrix               CI matrix JSON: [{"image": ..., "kind": ...}]
     images.py get IMAGE FIELD      one field of an image (e.g. kind, definition)
     images.py artifacts IMAGE      that image's artifact file names
 """
 
-import json
 import sys
 import tomllib
 from pathlib import Path
@@ -48,17 +45,6 @@ def get(name: str) -> dict:
 
 def main(argv: list[str]) -> None:
     match argv:
-        case ["list"]:
-            print("\n".join(load()))
-        case ["matrix"]:
-            print(
-                json.dumps(
-                    [
-                        {"image": name, "kind": image["kind"]}
-                        for name, image in load().items()
-                    ]
-                )
-            )
         case ["get", name, field]:
             value = get(name).get(field)
             if value is None:

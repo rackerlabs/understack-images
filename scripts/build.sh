@@ -41,27 +41,17 @@ build_ipa() {
 }
 
 build_esp() {
-    local tmp
-    tmp=$(mktemp -d)
     # Ironic embeds this FAT image as the El Torito boot image of the ISOs it
-    # builds for virtual media boot. shim is loaded as the removable-media
-    # default loader and chains to GRUBX64.efi next to it; grub then reads the
+    # builds for virtual media boot. Firmware loads shim as the removable-media
+    # default loader, shim chains to GRUBX64.efi next to it, and GRUB reads the
     # grub.cfg Ironic writes to the ISO.
-    cp /usr/lib/shim/shimx64.efi.signed "$tmp/bootx64.efi"
-    cp /usr/lib/grub/x86_64-efi-signed/grubnetx64.efi.signed "$tmp/grubx64.efi"
     rm -f "$out/esp.img"
     dd if=/dev/zero of="$out/esp.img" bs=4096 count=1024 status=none
     mkfs.msdos -F 12 -n ESP_IMAGE "$out/esp.img" > /dev/null
     mmd -i "$out/esp.img" ::EFI ::EFI/BOOT
-    mcopy -i "$out/esp.img" "$tmp/bootx64.efi" ::EFI/BOOT/BOOTX64.efi
-    mcopy -i "$out/esp.img" "$tmp/grubx64.efi" ::EFI/BOOT/GRUBX64.efi
-    mdir -i "$out/esp.img" ::EFI/BOOT
-    rm -rf "$tmp"
+    mcopy -i "$out/esp.img" /usr/lib/shim/shimx64.efi.signed ::EFI/BOOT/BOOTX64.efi
+    mcopy -i "$out/esp.img" /usr/lib/grub/x86_64-efi-signed/grubnetx64.efi.signed ::EFI/BOOT/GRUBX64.efi
     record_packages shim-signed grub-efi-amd64-signed
 }
 
 "build_$kind"
-echo "built $image into $out:"
-while read -r artifact; do
-    ls -l "$out/$artifact"
-done < <(python3 "$root/scripts/images.py" artifacts "$image")
