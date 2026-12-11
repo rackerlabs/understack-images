@@ -71,6 +71,9 @@ element silently stops working. When an artifact legitimately grows past its
   `check.py`) proves the checks can fail. Keep it in CI.
 - There are no unit tests; the real builds, the negative control and the
   boot test are the tests. Keep `tests/` stdlib-only.
+- `build / boot` is the only required check on main, and it fails unless
+  every image job succeeded. Keep it that way, and keep its name: renaming
+  it leaves PRs waiting on a check that never reports.
 
 ## Releases
 
