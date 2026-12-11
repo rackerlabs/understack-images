@@ -6,8 +6,9 @@
 CURRENT_DIR holds the *.manifest.json files tests/check.py wrote for this
 release. --previous is a directory holding the previous release's manifests;
 when given, the notes list what changed per image: source commits (e.g.
-ironic-python-agent), the kernel, and large artifact size changes. Full
-package lists are in the manifests.
+ironic-python-agent), the kernel, every ESP bootloader package change, how
+many IPA Debian and Python packages changed. Full package lists are in the
+manifests.
 """
 
 import argparse
@@ -26,17 +27,12 @@ def load(directory: Path | None) -> dict[str, dict]:
     }
 
 
-def short(ref: str | None) -> str:
-    return (ref or "-")[:12]
-
-
-def source_link(source: dict, old: str | None) -> str:
+def source_change(source: dict, old: str | None) -> str:
+    """All sources are opendev.org repos, which have compare and commit pages."""
     url, new = source["url"].removesuffix(".git"), source["ref"]
-    if old and old != new and "opendev.org" in url:
-        return f"[{short(old)} → {short(new)}]({url}/compare/{old}...{new})"
-    if old and old != new:
-        return f"{short(old)} → {short(new)}"
-    return f"[{short(new)}]({url}/commit/{new})" if "opendev.org" in url else short(new)
+    if old:
+        return f"[{old[:12]} → {new[:12]}]({url}/compare/{old}...{new})"
+    return f"[{new[:12]}]({url}/commit/{new})"
 
 
 def image_changes(cur: dict, prev: dict) -> list[str]:
@@ -45,14 +41,22 @@ def image_changes(cur: dict, prev: dict) -> list[str]:
     for source in cur.get("sources", []):
         old = prev_sources.get(source["name"])
         if old != source["ref"]:
-            lines.append(f"- {source['name']}: {source_link(source, old)}")
+            lines.append(f"- {source['name']}: {source_change(source, old)}")
     if cur.get("kernel") != prev.get("kernel"):
         lines.append(f"- kernel: {prev.get('kernel', '-')} → {cur.get('kernel', '-')}")
-    for artifact, info in cur.get("artifacts", {}).items():
-        before = prev.get("artifacts", {}).get(artifact, {}).get("size")
-        if before and abs(info["size"] - before) > before * 0.05:
+    for field, label in (("packages", "Debian"), ("python_packages", "Python")):
+        now, before = cur.get(field, {}), prev.get(field, {})
+        changed = sorted(
+            p for p in now.keys() | before.keys() if now.get(p) != before.get(p)
+        )
+        if cur.get("kind") == "esp":
+            # The ESP is just shim and GRUB: name every bootloader change.
+            lines += [
+                f"- {p}: {before.get(p, '-')} → {now.get(p, '-')}" for p in changed
+            ]
+        elif changed:
             lines.append(
-                f"- {artifact} size: {before / 2**20:.1f} → {info['size'] / 2**20:.1f} MiB"
+                f"- {len(changed)} {label} packages changed (see the manifest)"
             )
     return lines
 
