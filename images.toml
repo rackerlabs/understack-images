@@ -23,7 +23,6 @@ require = [
   "etc/systemd/system/multi-user.target.wants/ironic-python-agent.service",
   # understack-ipa
   "etc/sysctl.d/99-understack-ipa-sysctl-arp-ignore.conf",
-  "etc/systemd/network/10-disable-systemd-dhcp.network",
   "usr/bin/tcpdump",
   "usr/lib/firmware/intel/ice/ddp/ice.pkg",
 ]
