@@ -11,14 +11,15 @@ grub/grub.cfg. The ESP's GRUB (Ubuntu's grubnetx64) only reads that path, so
 Ironic must set [DEFAULT]grub_config_path = grub/grub.cfg.
 
 OVMF boots the ISO as a CD-ROM, shim chains to GRUB, and GRUB loads the IPA.
-The VM has one virtio NIC on QEMU user networking (the host is 10.0.2.2 from
-inside the guest) and an empty virtio disk. The kernel command line points
-ipa-api-url and ipa-inspection-callback-url (as Ironic does for managed
-inspection) at a stub of the Ironic API in this process. The test passes
-when the agent has posted an inventory listing the VM's NIC, disk, CPU and
-memory, looked up the node by MAC, heartbeated with the agent token from the
-lookup, and answered GET /v1/status on its own API (through a QEMU host port
-forward).
+The VM has an empty virtio disk and two virtio NICs: one on QEMU user
+networking (the host is 10.0.2.2 from inside the guest) and one with link but
+no DHCP server, like an unused port on a real host. The kernel command line
+points ipa-api-url and ipa-inspection-callback-url (as Ironic does for
+managed inspection) at a stub of the Ironic API in this process. The test
+passes when the agent has posted an inventory listing both NICs and the VM's
+disk, CPU and memory, looked up the node by both MACs, heartbeated with the
+agent token from the lookup, and answered GET /v1/status on its own API
+(through a QEMU host port forward).
 
 The serial console is written to DIR/IPA_IMAGE.serial.log.
 """
@@ -41,7 +42,8 @@ from pathlib import Path
 
 NODE_UUID = "00000000-0000-4000-8000-000000000001"
 AGENT_TOKEN = "understack-images-boot-test-token-0123456789"
-MAC = "52:54:00:12:34:56"
+MAC = "52:54:00:12:34:56"  # on QEMU user networking, with DHCP
+MAC2 = "52:54:00:12:34:57"  # link, but no DHCP server
 AGENT_PORT = 9999  # IPA's default listen port
 # 1.68 is the Ironic API version from which IPA turns on automatic TLS for
 # its own API, as with a current Ironic.
@@ -101,8 +103,9 @@ def make_handler(stub: Stub):
                 )
             if url.path == "/v1/lookup":
                 addresses = urllib.parse.parse_qs(url.query).get("addresses", [""])[0]
-                if MAC not in addresses.lower().split(","):
-                    stub.problems.append(f"lookup without {MAC}: {addresses}")
+                missing = {MAC, MAC2} - set(addresses.lower().split(","))
+                if missing:
+                    stub.problems.append(f"lookup without {missing}: {addresses}")
                     return self._reply(404, {"error_message": "node not found"})
                 stub.lookup = True
                 node = {"uuid": NODE_UUID, "properties": {}, "instance_info": {},
@@ -178,10 +181,10 @@ def failures_of(stub: Stub, status: dict | None) -> list[str]:
     inventory = stub.inventory or {}
     if not stub.inventory:
         failures.append("no inspection data posted to /v1/continue_inspection")
-    elif MAC not in [
+    elif missing := {MAC, MAC2} - {
         i.get("mac_address", "").lower() for i in inventory.get("interfaces", [])
-    ]:
-        failures.append(f"inventory does not list the NIC {MAC}")
+    }:
+        failures.append(f"inventory does not list the NICs {sorted(missing)}")
     elif not (
         inventory.get("disks") and inventory.get("cpu") and inventory.get("memory")
     ):
@@ -255,6 +258,10 @@ def run(args) -> int:
             "-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{agent_port}-:{AGENT_PORT}",
             # romfile= drops the NIC's iPXE ROM, so the firmware never netboots.
             "-device", f"virtio-net-pci,netdev=net0,mac={MAC},romfile=",
+            # UDP to a closed local port: the NIC has link and its frames
+            # drain, but nothing answers.
+            "-netdev", f"socket,id=net1,udp=127.0.0.1:{free_port()},localaddr=127.0.0.1:{free_port()}",
+            "-device", f"virtio-net-pci,netdev=net1,mac={MAC2},romfile=",
             "-drive", f"file={disk},format=raw,if=virtio,cache=unsafe",
         ]  # fmt: skip
         vm = subprocess.Popen(cmd)
