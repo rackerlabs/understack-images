@@ -49,8 +49,6 @@ jobs:
   build:
     needs: tag
     uses: ./.github/workflows/build.yaml
-    with:
-      retention-days: 3
 
   release:
     needs: build

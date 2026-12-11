@@ -21,12 +21,13 @@ build, test and release; this file covers what matters when changing things.
   default `os_hash_algo`). Every release must keep publishing `SHA512SUMS`,
   and the manifests must keep the per-artifact `sha512`.
 
-## images.toml is the source of truth
+## Adding or changing an image
 
-CI, `make`, the tests and releases all read it. To add an image, add an
-entry (kind, artifacts with `max_mib`, and for IPA a `definition` and
-`require` list); CI picks it up automatically. For a new IPA image, copy an
-existing definition in `ipa/`.
+`images.toml` holds each image's artifacts with their `max_mib` size
+ceilings, `require` paths that must exist in it, and for the IPA its
+`definition`. A new image
+also needs an entry in the matrix in `.github/workflows/build.yaml`, and a
+new IPA needs adding to the `boot` job there.
 
 When you add a diskimage-builder element or a package that matters, add a
 `require` path for a file it installs, so the static check fails if the
@@ -53,10 +54,10 @@ element silently stops working. When an artifact legitimately grows past its
   image and writes `grub.cfg` to `[DEFAULT]grub_config_path` on the ISO.
   The ESP's GRUB (Ubuntu's `grubnetx64`) only reads `/grub/grub.cfg`, so
   deployments must set `grub_config_path = grub/grub.cfg`.
-  `tests/boot_esp.py` reproduces that layout. If you change the ESP's
-  loaders or paths, that test has to keep passing.
-- The fleet runs with Secure Boot off (needed for VMware), and the ESP boot
-  test runs OVMF without Secure Boot to match. shim and GRUB are signed, so
+  `tests/boot.py` builds that ISO and boots the IPA through the ESP; if you
+  change the ESP's loaders or paths, it has to keep passing.
+- The fleet runs with Secure Boot off (needed for VMware), and the boot test
+  runs OVMF without Secure Boot to match. shim and GRUB are signed, so
   the ESP should also work with Secure Boot on, but nothing tests that.
 - The shim and GRUB binaries come from the CI runner's Ubuntu packages
   (`ubuntu-24.04`); the manifest records their versions. Changing the runner
@@ -65,12 +66,12 @@ element silently stops working. When an artifact legitimately grows past its
 ## Tests must stay meaningful
 
 - Do not loosen a check, raise a timeout or drop a `require` path just to get
-  CI green. Find out why it failed. Boot test failures come with the serial
-  console in the `logs-<image>` CI artifact.
+  CI green. Find out why it failed. A boot test failure comes with the serial
+  console in the `serial-console` CI artifact.
 - `tests/negative-control.sh` (IPA removed from the initramfs must fail
   `check.py`) proves the checks can fail. Keep it in CI.
 - There are no unit tests; the real builds, the negative control and the
-  boot tests are the tests. Keep `tests/check.py` stdlib-only.
+  boot test are the tests. Keep `tests/` stdlib-only.
 
 ## Releases
 

@@ -12,7 +12,7 @@ Each release also carries `SHA256SUMS`, `SHA512SUMS` and an
 `<image>.manifest.json` per image. The manifest records each artifact's size,
 sha256 and sha512 and, for IPA
 images, the ironic-python-agent version and git commit, the kernel and every
-Debian package version. Release notes are generated from the manifests, so
+Debian package and IPA Python package version. Release notes are generated from the manifests, so
 they show what changed since the previous release.
 
 ## Downloading
@@ -97,92 +97,69 @@ grep ' ipa-debian-trixie.initramfs$' SHA512SUMS
 
 The same lookup tells you which release a Glance image came from.
 
-## Layout
-
-```text
-images.toml           every image: kind, artifacts, size ceilings, required files
-ipa/                  IPA ramdisks
-  debian-trixie.yaml  diskimage-builder definition
-  elements/           our diskimage-builder elements
-scripts/
-  build.sh            build one image: scripts/build.sh IMAGE [OUTDIR]
-  images.py           reads images.toml (used by CI, make and the tests)
-  next-version.sh     next vYYYY.MM.N release tag
-  release_notes.py    release notes from manifests
-tests/
-  check.py            static checks, writes the manifest
-  boot_ipa.py         IPA boot test against a stub Ironic API
-  boot_esp.py         ESP boot test through an Ironic-style ISO
-  negative-control.sh checks that check.py rejects an initramfs without IPA
-.github/workflows/
-  ci.yaml             pull requests and main: build + test everything
-  build.yaml          the shared build/test jobs
-  release.yaml        cut a release (manual)
-```
-
 ## Building
 
-IPA images are built with diskimage-builder and ironic-python-agent-builder
+`images.toml` lists the images with their size ceilings and the files the IPA
+must contain; `ipa/` holds the diskimage-builder definition and our elements.
+`scripts/build.sh IMAGE [OUTDIR]` builds one image into `out/` by default.
+
+The IPA is built with diskimage-builder and ironic-python-agent-builder
 (versions pinned in `requirements.txt`), on a Debian or Ubuntu host with
 passwordless sudo:
 
 ```sh
-sudo apt install debootstrap qemu-utils squashfs-tools kpartx
+sudo apt install debootstrap qemu-utils squashfs-tools kpartx cpio
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
-make build/ipa-debian-trixie          # writes out/ipa-debian-trixie.{kernel,initramfs}
+scripts/build.sh ipa-debian-trixie    # out/ipa-debian-trixie.{kernel,initramfs}
 ```
 
 The ESP copies signed binaries from Ubuntu packages, so it builds on Ubuntu:
 
 ```sh
 sudo apt install grub-efi-amd64-signed shim-signed mtools dosfstools
-make build/esp
+scripts/build.sh esp                  # out/esp.img
 ```
 
 ## Testing
 
 ```sh
-make test/ipa-debian-trixie   # check + boot test
-make check/esp                # static checks only
+tests/check.py ipa-debian-trixie              # static checks, writes the manifest
+tests/check.py esp
+tests/negative-control.sh ipa-debian-trixie   # a broken initramfs must fail check.py
+tests/boot.py ipa-debian-trixie               # boot the IPA through the ESP
 ```
 
-Every pull request runs all of these for every image. A release is only
-published after they pass.
+CI runs all of them on every pull request, and a release only publishes after
+they pass.
 
 **Static checks** (`tests/check.py`; needs `cpio`, plus `mtools` for the ESP):
 
 - every artifact exists, is not empty and is under its `max_mib` ceiling
-- kernels are bzImages, `.efi` files are PE executables, `esp.img` has a FAT
-  boot sector
+- kernels are bzImages and `esp.img` has a FAT boot sector
 - every `require` path in `images.toml` exists in the IPA initramfs
-  (unpacked with `cpio`) or the ESP (read with `mtools`), following symlinks. For IPA this includes the `ironic-python-agent`
-  binary, its systemd unit and the unit being enabled, plus a file from each
-  of our elements
-- IPA images contain the ironic-python-agent dist-info (its version goes into
-  the manifest)
+  (unpacked with `cpio`) or the ESP (read with `mtools`), following
+  symlinks. For the IPA this includes the `ironic-python-agent` binary, its
+  systemd unit and the unit being enabled, plus files from our elements
 
-CI also runs a **negative control** (`tests/negative-control.sh`): it
-repacks the built initramfs without ironic-python-agent and fails if the
-static checks pass on the result.
+**Negative control** (`tests/negative-control.sh`): repacks the initramfs
+without ironic-python-agent and fails if the static checks pass on it.
 
-**IPA boot test** (`tests/boot_ipa.py`, needs `qemu-system-x86`): boots the
-kernel and initramfs in QEMU (KVM when `/dev/kvm` is usable, otherwise slow
-TCG) with one virtio NIC and one virtio disk, and `ipa-api-url` pointing at
-an in-process stub of the Ironic API. It passes when the agent:
+**Boot test** (`tests/boot.py`, needs `qemu-system-x86`, `ovmf`, `xorriso`,
+and `esp.img` next to the IPA files): builds the ISO Ironic builds for UEFI
+virtual media (`esp.img` as the El Torito EFI image, the IPA kernel and
+initramfs, Ironic's grub config at `grub/grub.cfg`) and boots it with OVMF,
+using KVM when `/dev/kvm` is usable. shim chains to GRUB, GRUB loads the IPA,
+and the agent talks to an in-process stub of the Ironic API. It passes when
+the agent:
 
 1. posts inspection data listing the VM's NIC, disk, CPU and memory,
 2. looks up its node by MAC address,
 3. heartbeats with the agent token from the lookup, and
 4. answers `GET /v1/status` on its own API.
 
-**ESP boot test** (`tests/boot_esp.py`, needs `qemu-system-x86`, `ovmf` and
-`xorriso`): builds an ISO the way Ironic does for UEFI virtual media
-(`esp.img` as the El Torito EFI image, a `grub.cfg` at `grub/grub.cfg`),
-boots it with OVMF and passes when GRUB prints a marker from that config.
-
-Both boot tests write the serial console to `out/<image>.serial.log`. CI
-uploads it, and the IPA stub's request log, as the `logs-<image>` artifact.
+The serial console is written to `out/<image>.serial.log`; CI uploads it as
+the `serial-console` artifact.
 
 ## Releasing
 
