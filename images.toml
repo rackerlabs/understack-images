@@ -37,9 +37,6 @@ require = [
   "etc/systemd/network/10-disable-systemd-dhcp.network",
   "usr/bin/tcpdump",
   "usr/lib/firmware/intel/ice/ddp/ice.pkg",
-  # understack-proliant-tools
-  "usr/sbin/ssacli",
-  "opt/ironic-python-agent/lib/python3*/site-packages/proliantutils",
 ]
 
 [images.ipa-debian-trixie.artifacts]
