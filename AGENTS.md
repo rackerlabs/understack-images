@@ -24,8 +24,7 @@ build, test and release; this file covers what matters when changing things.
 ## Adding or changing an image
 
 `images.toml` holds each image's artifacts with their `max_mib` size
-ceilings, `require` paths that must exist in it, and for the IPA its
-`definition`. A new image
+ceilings, and for the IPA its `definition` and `require` list. A new image
 also needs an entry in the matrix in `.github/workflows/build.yaml`, and a
 new IPA needs adding to the `boot` job there.
 
@@ -68,7 +67,7 @@ element silently stops working. When an artifact legitimately grows past its
 - Do not loosen a check, raise a timeout or drop a `require` path just to get
   CI green. Find out why it failed. A boot test failure comes with the serial
   console in the `serial-console` CI artifact.
-- `tests/negative-control.sh` (IPA removed from the initramfs must fail
+- `tests/negative_control.py` (IPA removed from the initramfs must fail
   `check.py`) proves the checks can fail. Keep it in CI.
 - There are no unit tests; the real builds, the negative control and the
   boot test are the tests. Keep `tests/` stdlib-only.

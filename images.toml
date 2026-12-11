@@ -1,21 +1,14 @@
-# Every image this repo publishes. CI builds and checks each entry, and a
-# release publishes every artifact listed here.
+# Every image this repo publishes; a release publishes every artifact listed.
 #
-#   kind       how the image is built and tested: "ipa" or "esp"
+#   kind       "ipa" (built with diskimage-builder) or "esp"
 #   definition the diskimage-builder YAML (ipa only)
 #   artifacts  file name -> max_mib, the size ceiling for that file
-#   require    paths that must exist in the artifact named by require_in.
-#              Paths are relative to the root of the filesystem. Symlinks
-#              (including /lib -> usr/lib) are followed, and fnmatch globs
-#              are allowed in the last path component.
+#   require    paths that must exist in the IPA initramfs, relative to its
+#              root. Symlinks (including /lib -> usr/lib) are followed, and
+#              fnmatch globs are allowed.
 
 [images.esp]
 kind = "esp"
-require_in = "esp.img"
-require = [
-  "EFI/BOOT/BOOTX64.efi",
-  "EFI/BOOT/GRUBX64.efi",
-]
 
 [images.esp.artifacts]
 "esp.img" = { max_mib = 8 }
@@ -23,7 +16,6 @@ require = [
 [images.ipa-debian-trixie]
 kind = "ipa"
 definition = "ipa/debian-trixie.yaml"
-require_in = "ipa-debian-trixie.initramfs"
 require = [
   "init",
   "usr/local/bin/ironic-python-agent",

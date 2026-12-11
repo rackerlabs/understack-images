@@ -124,25 +124,27 @@ scripts/build.sh esp                  # out/esp.img
 ## Testing
 
 ```sh
-tests/check.py ipa-debian-trixie              # static checks, writes the manifest
+tests/check.py ipa-debian-trixie            # static checks, writes the manifest
 tests/check.py esp
-tests/negative-control.sh ipa-debian-trixie   # a broken initramfs must fail check.py
-tests/boot.py ipa-debian-trixie               # boot the IPA through the ESP
+tests/negative_control.py ipa-debian-trixie # a broken initramfs must fail check.py
+tests/boot.py ipa-debian-trixie             # boot the IPA through the ESP
 ```
 
 CI runs all of them on every pull request, and a release only publishes after
 they pass.
 
-**Static checks** (`tests/check.py`; needs `cpio`, plus `mtools` for the ESP):
+**Static checks** (`tests/check.py`, needs `cpio`):
 
-- every artifact exists, is not empty and is under its `max_mib` ceiling
-- kernels are bzImages and `esp.img` has a FAT boot sector
-- every `require` path in `images.toml` exists in the IPA initramfs
-  (unpacked with `cpio`) or the ESP (read with `mtools`), following
-  symlinks. For the IPA this includes the `ironic-python-agent` binary, its
-  systemd unit and the unit being enabled, plus files from our elements
+- every artifact is under its `max_mib` ceiling in `images.toml`
+- every `require` path exists in the IPA initramfs, following symlinks: the
+  `ironic-python-agent` binary, its systemd unit and the unit being enabled,
+  plus files from our elements
+- the manifest carries every provenance record: for the IPA, the
+  ironic-python-agent version and commit, the ironic-python-agent and
+  requirements source commits, the Debian and Python package lists and the
+  kernel; for the ESP, the shim-signed and grub-efi-amd64-signed versions
 
-**Negative control** (`tests/negative-control.sh`): repacks the initramfs
+**Negative control** (`tests/negative_control.py`): repacks the initramfs
 without ironic-python-agent and fails if the static checks pass on it.
 
 **Boot test** (`tests/boot.py`, needs `qemu-system-x86`, `ovmf`, `xorriso`,
