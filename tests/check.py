@@ -49,7 +49,7 @@ class CheckFailed(Exception):
 def extract_initramfs(initramfs: Path, root: Path) -> None:
     """Unpack a (compressed) cpio initramfs into root with cpio(1)."""
     with initramfs.open("rb") as f:
-        magic = f.read(4)
+        magic = f.read(6)
     tool = next((t for m, t in DECOMPRESSORS.items() if magic.startswith(m)), None)
     cpio = ["cpio", "-idm", "--quiet", "-f", "dev/*"]  # device nodes need root
     if (
