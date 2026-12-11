@@ -52,7 +52,7 @@ jobs:
 
       - name: Negative control (initramfs without IPA must fail the checks)
         if: startsWith(matrix.image, 'ipa-')
-        run: tests/negative-control.sh "$IMAGE" out
+        run: python3 tests/negative_control.py "$IMAGE" --dir out
 
       - name: Collect release files
         run: |

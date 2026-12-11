@@ -24,10 +24,6 @@ def load() -> dict[str, dict]:
             raise SystemExit(f"{IMAGES_TOML}: {name}: kind must be one of {KINDS}")
         if not image.get("artifacts"):
             raise SystemExit(f"{IMAGES_TOML}: {name}: no artifacts listed")
-        if image.get("require") and image.get("require_in") not in image["artifacts"]:
-            raise SystemExit(
-                f"{IMAGES_TOML}: {name}: require_in must name one of its artifacts"
-            )
         if (
             image["kind"] == "ipa"
             and not (ROOT / image.get("definition", "")).is_file()

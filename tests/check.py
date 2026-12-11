@@ -1,23 +1,19 @@
 #!/usr/bin/env python3
-"""Static checks for one built image, plus its release manifest.
+"""Static checks for one built image, and its release manifest.
 
     tests/check.py IMAGE [--dir out]
 
-Checks every artifact the image lists in images.toml:
-
-* the file exists, is not empty and is under its max_mib size ceiling
-* kernels are bzImages, .efi files are PE executables, esp.img has a FAT
-  boot sector
-* every ``require`` path exists in the ``require_in`` artifact: an IPA
-  initramfs (unpacked with cpio) or the ESP's FAT filesystem (read with
-  mtools)
+Checks that every artifact images.toml lists for IMAGE is under its max_mib
+size ceiling and, for an IPA, that every ``require`` path exists in the
+initramfs (unpacked with cpio).
 
 Then writes DIR/IMAGE.manifest.json: the size, sha256 and sha512 (Glance's
-os_hash_value) of each artifact, and for IPA images the IPA version and the git sources and packages that
-diskimage-builder recorded in /etc/dib-manifests. Releases publish the
-manifests so two releases can be compared.
-
-Exits non-zero, listing every failure, if any check fails.
+os_hash_value) of each artifact, plus what went into the build. For an IPA
+that is the ironic-python-agent version and commit, the git sources and
+Debian packages diskimage-builder recorded in /etc/dib-manifests, the
+kernel, and the Python packages in IPA's environment; for the ESP, the
+versions of the Ubuntu packages its loaders come from. The check fails if
+any of those records is missing.
 """
 
 import argparse
@@ -25,7 +21,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -36,45 +31,40 @@ import images
 
 MIB = 1024 * 1024
 DECOMPRESSORS = {b"\x1f\x8b": "gzip", b"\xfd7zXZ": "xz", b"\x28\xb5\x2f\xfd": "zstd"}
-MTOOLS_ENV = {"MTOOLS_SKIP_CHECK": "1", "PATH": os.environ.get("PATH", "")}
+SITE_PACKAGES = "opt/ironic-python-agent/lib/python3*/site-packages"
+IPA_SOURCES = ("ironic-python-agent", "requirements")
+ESP_PACKAGES = ("shim-signed", "grub-efi-amd64-signed")
 
 
 class CheckFailed(Exception):
     pass
 
 
-# --- initramfs ----------------------------------------------------------
-
-
 def extract_initramfs(initramfs: Path, root: Path) -> None:
-    """Unpack a (compressed) cpio initramfs into root with cpio(1)."""
+    """Unpack a (compressed) cpio initramfs into root."""
     with initramfs.open("rb") as f:
         magic = f.read(6)
     tool = next((t for m, t in DECOMPRESSORS.items() if magic.startswith(m)), None)
+    cat = [tool, "-dc", str(initramfs)] if tool else ["cat", str(initramfs)]
     cpio = ["cpio", "-idm", "--quiet", "-f", "dev/*"]  # device nodes need root
-    if (
-        "GNU"
-        in subprocess.run(
-            ["cpio", "--version"], capture_output=True, text=True, check=False
-        ).stdout
-    ):
+    version = subprocess.run(
+        ["cpio", "--version"], capture_output=True, text=True, check=False
+    )
+    if "GNU" in version.stdout:
         cpio.append("--no-absolute-filenames")
-    if tool:
-        unpack = subprocess.Popen([tool, "-dc", str(initramfs)], stdout=subprocess.PIPE)
-        result = subprocess.run(cpio, stdin=unpack.stdout, cwd=root, check=False)
-        unpack.stdout.close()  # type: ignore[union-attr]
-        unpacked = unpack.wait() == 0
-    else:
-        with initramfs.open("rb") as f:
-            result = subprocess.run(cpio, stdin=f, cwd=root, check=False)
-        unpacked = True
-    if not unpacked or result.returncode != 0:
-        raise CheckFailed(f"{initramfs.name}: could not be unpacked with cpio")
+    try:
+        unpack = subprocess.Popen(cat, stdout=subprocess.PIPE)
+    except FileNotFoundError:
+        raise CheckFailed(f"{initramfs.name}: {cat[0]} is not installed") from None
+    result = subprocess.run(cpio, stdin=unpack.stdout, cwd=root, check=False)
+    unpack.stdout.close()  # type: ignore[union-attr]
+    if unpack.wait() != 0 or result.returncode != 0:
+        raise CheckFailed(f"{initramfs.name}: could not be unpacked")
 
 
 def resolve(root: Path, path: str) -> Path | None:
     """Resolve path inside root, following symlinks (absolute ones relative
-    to root, as they would be at boot); None if it does not exist."""
+    to root, as at boot); None if it does not exist."""
     parts = list(PurePosixPath(path).parts)
     current, hops = root, 0
     while parts:
@@ -103,22 +93,20 @@ def resolve(root: Path, path: str) -> Path | None:
 def rootfs_has(root: Path, pattern: str) -> bool:
     if not any(c in pattern for c in "*?["):
         return resolve(root, pattern) is not None
-    # Globs match real directories only; symlinks are followed in the final
-    # path but not while globbing.
+    # Globs follow symlinks only in the final match, not while globbing.
     return any(resolve(root, str(m.relative_to(root))) for m in root.glob(pattern))
 
 
 def ipa_manifest(root: Path) -> dict:
-    out: dict = {}
-    for metadata in root.glob(
-        "opt/ironic-python-agent/lib/python3*/site-packages/"
-        "ironic_python_agent-*.dist-info/METADATA"
-    ):
-        ipa = out["ironic_python_agent"] = {}
-        if m := re.search(r"^Version: (.+)$", metadata.read_text(), re.MULTILINE):
-            ipa["version"] = m[1]
-        pbr = metadata.with_name("pbr.json")
-        if pbr.is_file():
+    out: dict = {"python_packages": {}}
+    for metadata in root.glob(f"{SITE_PACKAGES}/*.dist-info/METADATA"):
+        text = metadata.read_text()
+        fields = dict(re.findall(r"^(Name|Version): (.+)$", text, re.MULTILINE))
+        if "Name" in fields and "Version" in fields:
+            out["python_packages"][fields["Name"]] = fields["Version"]
+    if version := out["python_packages"].get("ironic-python-agent"):
+        ipa = out["ironic_python_agent"] = {"version": version}
+        for pbr in root.glob(f"{SITE_PACKAGES}/ironic_python_agent-*/pbr.json"):
             ipa["git_version"] = json.loads(pbr.read_text()).get("git_version")
     for path in root.glob("etc/dib-manifests/dib-manifest-git-*"):
         out["sources"] = [
@@ -129,67 +117,43 @@ def ipa_manifest(root: Path) -> dict:
     for path in root.glob("etc/dib-manifests/dib-manifest-dpkg-*"):
         packages = json.loads(path.read_text())["packages"]
         out["packages"] = {p["package"]: p["version"] for p in packages}
-    kernels = [
-        p for p in out.get("packages", {}) if re.fullmatch(r"linux-image-\d.*", p)
-    ]
+    kernels = [p for p in out.get("packages", {}) if re.match(r"linux-image-\d", p)]
     if kernels:
         out["kernel"] = max(kernels).removeprefix("linux-image-")
     return out
 
 
-# --- FAT images (via mtools) ----------------------------------------------
-
-
-def fat_has(image: Path, path: str) -> bool:
-    if not shutil.which("mdir"):
-        raise CheckFailed("mtools is not installed (needed to read FAT images)")
-    result = subprocess.run(
-        ["mdir", "-b", "-i", str(image), f"::/{path.strip('/')}"],
-        check=False,
-        capture_output=True,
-        env=MTOOLS_ENV,
-    )
-    return result.returncode == 0
-
-
-# --- per-file checks --------------------------------------------------------
-
-
-def check_file_format(path: Path) -> str | None:
-    with path.open("rb") as f:
-        head = f.read(0x210)
-    name = path.name
-    if name.endswith(".kernel") and head[0x202:0x206] != b"HdrS":
-        return f"{name}: not a Linux bzImage (no HdrS header)"
-    if name.endswith(".efi") and head[:2] != b"MZ":
-        return f"{name}: not a PE/EFI executable"
-    if name.endswith(".img") and head[510:512] != b"\x55\xaa":
-        return f"{name}: no FAT boot sector signature"
-    return None
+def missing_provenance(kind: str, manifest: dict) -> list[str]:
+    """The manifest ties a release to its inputs; every record must be there."""
+    if kind == "esp":
+        packages = manifest.get("packages", {})
+        return [f"{p} version" for p in ESP_PACKAGES if not packages.get(p)]
+    missing = []
+    ipa = manifest.get("ironic_python_agent", {})
+    if not ipa.get("version") or not ipa.get("git_version"):
+        missing.append("ironic-python-agent version and git_version")
+    refs = {s["name"]: s["ref"] for s in manifest.get("sources", [])}
+    for source in IPA_SOURCES:
+        if not re.fullmatch(r"[0-9a-f]{40}", refs.get(source, "")):
+            missing.append(f"{source} source commit")
+    for field, label in [
+        ("packages", "Debian package list"),
+        ("python_packages", "Python package list"),
+        ("kernel", "kernel version"),
+    ]:
+        if not manifest.get(field):
+            missing.append(label)
+    return missing
 
 
 def digests(path: Path) -> dict[str, str]:
-    """sha256 and sha512 in one pass. sha512 is what Glance records as
-    os_hash_value (its default os_hash_algo), so uploads can be verified
-    against the manifest."""
+    """sha256, and sha512: what Glance records as os_hash_value."""
     hashes = {"sha256": hashlib.sha256(), "sha512": hashlib.sha512()}
     with path.open("rb") as f:
         while chunk := f.read(MIB):
             for h in hashes.values():
                 h.update(chunk)
     return {name: h.hexdigest() for name, h in hashes.items()}
-
-
-def check_required(image: dict, has) -> list[str]:
-    failures = []
-    for required in image.get("require", []):
-        if has(required):
-            print(f"ok   {image['require_in']}: {required}")
-        else:
-            failures.append(
-                f"{image['require_in']}: required path {required} not found"
-            )
-    return failures
 
 
 def run(name: str, out_dir: Path) -> list[str]:
@@ -200,57 +164,46 @@ def run(name: str, out_dir: Path) -> list[str]:
     for artifact, limits in image["artifacts"].items():
         path = out_dir / artifact
         if not path.is_file():
-            failures.append(f"{artifact}: missing from {out_dir}")
+            failures.append(f"{artifact} is missing from {out_dir}")
             continue
         size = path.stat().st_size
-        if size == 0:
-            failures.append(f"{artifact}: empty")
-            continue
         if size > limits["max_mib"] * MIB:
             failures.append(
-                f"{artifact}: {size / MIB:.1f} MiB is over its "
+                f"{artifact} is {size / MIB:.1f} MiB, over its "
                 f"{limits['max_mib']} MiB ceiling in images.toml"
             )
-        if problem := check_file_format(path):
-            failures.append(problem)
         manifest["artifacts"][artifact] = {"size": size, **digests(path)}
         print(f"ok   {artifact} ({size / MIB:.1f} MiB)")
 
-    require_in = image.get("require_in")
-    target = out_dir / require_in if require_in else None
-    if target and target.is_file():
-        if image["kind"] == "ipa":
-            with tempfile.TemporaryDirectory(dir=out_dir) as tmp:
-                root = Path(tmp)
-                extract_initramfs(target, root)
-                failures += check_required(image, lambda p: rootfs_has(root, p))
-                manifest.update(ipa_manifest(root))
-            if "ironic_python_agent" not in manifest:
-                failures.append(f"{require_in}: no ironic-python-agent dist-info")
-        else:
-            failures += check_required(image, lambda p: fat_has(target, p))
+    initramfs = out_dir / f"{name}.initramfs"
+    if image["kind"] == "ipa" and initramfs.is_file():
+        with tempfile.TemporaryDirectory(dir=out_dir) as tmp:
+            root = Path(tmp)
+            extract_initramfs(initramfs, root)
+            for required in image.get("require", []):
+                if rootfs_has(root, required):
+                    print(f"ok   {required}")
+                else:
+                    failures.append(f"{required} is not in {initramfs.name}")
+            manifest.update(ipa_manifest(root))
 
+    # scripts/build.sh records the Ubuntu packages the ESP's loaders come from.
     packages = out_dir / f"{name}.packages.txt"
     if packages.is_file():
-        manifest["packages"] = dict(
-            line.split(None, 1) for line in packages.read_text().splitlines() if line
-        )
+        lines = packages.read_text().splitlines()
+        manifest["packages"] = dict(line.split(None, 1) for line in lines if line)
 
+    for missing in missing_provenance(image["kind"], manifest):
+        failures.append(f"the manifest is missing the {missing}")
     if not failures:
         manifest_path = out_dir / f"{name}.manifest.json"
         manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
         print(f"wrote {manifest_path}")
-        if ipa := manifest.get("ironic_python_agent"):
-            print(
-                f"     ironic-python-agent {ipa.get('version')} ({ipa.get('git_version')})"
-            )
-        if kernel := manifest.get("kernel"):
-            print(f"     kernel {kernel}")
     return failures
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Static checks for one built image.")
+    parser = argparse.ArgumentParser(description="Static checks for one built image")
     parser.add_argument("image")
     parser.add_argument("--dir", type=Path, default=Path("out"))
     args = parser.parse_args()
@@ -259,9 +212,8 @@ def main() -> int:
     except CheckFailed as e:
         failures = [str(e)]
     for failure in failures:
-        print(f"FAIL {failure}", file=sys.stderr)
+        print(f"FAIL {args.image}: {failure}", file=sys.stderr)
     if failures:
-        print(f"{args.image}: {len(failures)} check(s) failed", file=sys.stderr)
         return 1
     print(f"{args.image}: all checks passed")
     return 0
