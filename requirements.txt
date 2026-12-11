@@ -1,4 +1,5 @@
 diskimage-builder==3.42.0
 # Keep on the release for the same OpenStack series as the IPA ref in
 # ipa/*.yaml (7.4.0 is 2026.2).
-ironic-python-agent-builder==7.4.0
+# DRAFT: https://review.opendev.org/c/openstack/ironic-python-agent-builder/+/1020289
+ironic-python-agent-builder @ git+https://opendev.org/openstack/ironic-python-agent-builder@refs/changes/89/1020289/1
