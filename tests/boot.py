@@ -21,10 +21,17 @@ disk, CPU and memory, looked up the node by both MACs, heartbeated with the
 agent token from the lookup, and answered GET /v1/status on its own API
 (through a QEMU host port forward).
 
+It also checks that an operator can log in to the agent, as the deploys
+configure it: sshkey and rootpwd on the kernel command line, read by
+diskimage-builder's dynamic-login element. The test passes a throwaway SSH
+key and password hash, then logs in over SSH with the key and requires root's
+shadow entry to match the hash.
+
 The serial console is written to DIR/IPA_IMAGE.serial.log.
 """
 
 import argparse
+import base64
 import http.server
 import json
 import os
@@ -176,7 +183,45 @@ def agent_status(callback_url: str, port: int) -> dict | None:
         return None
 
 
-def failures_of(stub: Stub, status: dict | None) -> list[str]:
+def login_args(workdir: Path) -> tuple[list[str], Path, str]:
+    """Kernel arguments that set a throwaway SSH key and root password,
+    the SSH private key, and the password hash root should end up with."""
+    key = workdir / "id_ed25519"
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "boot-test", "-f", str(key)],
+        check=True,
+    )  # fmt: skip
+    pwhash = subprocess.run(
+        ["openssl", "passwd", "-6", "-stdin"],
+        input="boot-test", capture_output=True, text=True, check=True,
+    ).stdout.strip()  # fmt: skip
+    pubkey = key.with_suffix(".pub").read_text().strip()
+    # GRUB expands $ in a crypt hash and re-quotes arguments that contain
+    # spaces as "sshkey=...", which dynamic-login misreads when that quote
+    # follows rootpwd. So: base64-encode the hash, and sshkey goes first.
+    rootpwd = base64.b64encode(pwhash.encode()).decode()
+    return [f'sshkey="{pubkey}"', f"rootpwd={rootpwd}"], key, pwhash
+
+
+def root_shadow_hash(key: Path, port: int) -> str | None:
+    """Log in as root with key and return root's password hash."""
+    result = subprocess.run(
+        ["ssh", "-i", str(key), "-p", str(port), "-o", "BatchMode=yes",
+         "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+         "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10",
+         "root@127.0.0.1", "getent shadow root"],
+        capture_output=True, text=True, timeout=60, check=False,
+    )  # fmt: skip
+    fields = result.stdout.split(":")
+    if result.returncode != 0 or len(fields) < 2:
+        print(f"ssh: {result.stderr.strip()}")
+        return None
+    return fields[1]
+
+
+def failures_of(
+    stub: Stub, status: dict | None, login: str | None, pwhash: str
+) -> list[str]:
     failures = list(stub.problems)
     inventory = stub.inventory or {}
     if not stub.inventory:
@@ -195,6 +240,14 @@ def failures_of(stub: Stub, status: dict | None) -> list[str]:
         failures.append("no heartbeat")
     elif status is None:
         failures.append("agent API did not answer GET /v1/status")
+    elif login is None:
+        failures.append(
+            "could not log in over SSH with the sshkey from the kernel command line"
+        )
+    elif login != pwhash:
+        failures.append(
+            f"root's password hash is {login!r}, not the rootpwd from the kernel command line"
+        )
     return failures
 
 
@@ -212,25 +265,19 @@ def run(args) -> int:
         not ovmf
         or not shutil.which("qemu-system-x86_64")
         or not shutil.which("xorriso")
+        or not shutil.which("ssh")
+        or not shutil.which("openssl")
     ):
-        raise SystemExit("needs qemu-system-x86, ovmf and xorriso")
+        raise SystemExit(
+            "needs qemu-system-x86, ovmf, xorriso, openssh-client and openssl"
+        )
     serial_log = args.dir / f"{args.image}.serial.log"
 
     stub = Stub()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(stub))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     api_url = f"http://10.0.2.2:{server.server_address[1]}"
-    agent_port = free_port()
-    cmdline = " ".join([
-        "console=ttyS0,115200n8",
-        "systemd.journald.forward_to_console=yes",
-        f"ipa-api-url={api_url}",
-        f"ipa-inspection-callback-url={api_url}/v1/continue_inspection",
-        "ipa-insecure=1",
-        "ipa-debug=1",
-        "ipa-disk-wait-attempts=2",  # not 10 x 3s waiting for a root disk
-    ])  # fmt: skip
-
+    agent_port, ssh_port = free_port(), free_port()
     kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
     if not kvm:
         print("warning: /dev/kvm is not usable; falling back to slow TCG emulation")
@@ -238,6 +285,17 @@ def run(args) -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
+        login_argv, key, pwhash = login_args(workdir)
+        cmdline = " ".join([
+            "console=ttyS0,115200n8",
+            "systemd.journald.forward_to_console=yes",
+            f"ipa-api-url={api_url}",
+            f"ipa-inspection-callback-url={api_url}/v1/continue_inspection",
+            "ipa-insecure=1",
+            "ipa-debug=1",
+            "ipa-disk-wait-attempts=2",  # not 10 x 3s waiting for a root disk
+            *login_argv,
+        ])  # fmt: skip
         iso = make_iso(workdir, esp, kernel, initramfs, cmdline)
         disk = workdir / "disk.raw"
         disk.write_bytes(b"")
@@ -255,7 +313,7 @@ def run(args) -> int:
             # The ISO is the first boot device, as when Ironic sets it.
             "-drive", f"file={iso},media=cdrom,readonly=on,if=none,id=vmedia",
             "-device", "ide-cd,drive=vmedia,bus=ide.0,bootindex=0",
-            "-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{agent_port}-:{AGENT_PORT}",
+            "-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{agent_port}-:{AGENT_PORT},hostfwd=tcp:127.0.0.1:{ssh_port}-:22",
             # romfile= drops the NIC's iPXE ROM, so the firmware never netboots.
             "-device", f"virtio-net-pci,netdev=net0,mac={MAC},romfile=",
             # UDP to a closed local port: the NIC has link and its frames
@@ -266,7 +324,7 @@ def run(args) -> int:
         ]  # fmt: skip
         vm = subprocess.Popen(cmd)
         started = time.monotonic()
-        status = None
+        status = shadow = None
         try:
             while time.monotonic() - started < timeout and status is None:
                 if vm.poll() is not None:
@@ -275,13 +333,15 @@ def run(args) -> int:
                 if stub.heartbeat:
                     status = agent_status(stub.heartbeat["callback_url"], agent_port)
                 time.sleep(2)
+            if status is not None:
+                shadow = root_shadow_hash(key, ssh_port)
         finally:
             vm.kill()
             vm.wait()
             server.shutdown()
         elapsed = time.monotonic() - started
 
-    failures = failures_of(stub, status)
+    failures = failures_of(stub, status, shadow, pwhash)
     if failures:
         for failure in failures:
             print(f"FAIL {failure}", file=sys.stderr)

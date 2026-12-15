@@ -29,6 +29,23 @@ The ESP's GRUB reads `/grub/grub.cfg`, so Ironic must be configured with
 `[DEFAULT]grub_config_path = grub/grub.cfg`. With Ironic's default
 (`EFI/BOOT/grub.cfg`), virtual media boot stops at a `grub>` prompt.
 
+### Logging in to the agent
+
+The IPA includes diskimage-builder's `dynamic-login` element: `sshkey` and
+`rootpwd` on the kernel command line set root's SSH key and password. For
+virtual media, put them in `[redfish]kernel_append_params` like this:
+
+```ini
+kernel_append_params = ... sshkey="ssh-ed25519 AAAA... you@example" rootpwd=<base64 hash>
+```
+
+with the hash from `openssl passwd -6 -stdin | base64 -w0`. Both the base64
+and the order matter, because GRUB, which boots the IPA from virtual media,
+changes the command line. It expands every `$` in a plain crypt hash, and it
+re-quotes arguments that contain spaces as `"sshkey=..."`, which
+`dynamic-login` misreads if that quote comes after `rootpwd`. The boot test
+logs in this way.
+
 ## Verifying a release
 
 Each check below links one step back towards the source: the files you
@@ -148,17 +165,20 @@ they pass.
 without ironic-python-agent and fails if the static checks pass on it.
 
 **Boot test** (`tests/boot.py`, needs `qemu-system-x86`, `ovmf`, `xorriso`,
-and `esp.img` next to the IPA files): builds the ISO Ironic builds for UEFI
+`ssh`, `openssl`, and `esp.img` next to the IPA files): builds the ISO Ironic builds for UEFI
 virtual media (`esp.img` as the El Torito EFI image, the IPA kernel and
 initramfs, Ironic's grub config at `grub/grub.cfg`) and boots it with OVMF,
 using KVM when `/dev/kvm` is usable. shim chains to GRUB, GRUB loads the IPA,
-and the agent talks to an in-process stub of the Ironic API. It passes when
-the agent:
+and the agent talks to an in-process stub of the Ironic API. The VM has two
+NICs, one with DHCP and one with link but no DHCP server. It passes when the
+agent:
 
-1. posts inspection data listing the VM's NIC, disk, CPU and memory,
-2. looks up its node by MAC address,
-3. heartbeats with the agent token from the lookup, and
-4. answers `GET /v1/status` on its own API.
+1. posts inspection data listing both NICs and the VM's disk, CPU and memory,
+2. looks up its node by both MAC addresses,
+3. heartbeats with the agent token from the lookup,
+4. answers `GET /v1/status` on its own API, and
+5. lets root log in over SSH with a throwaway `sshkey` from the kernel command
+   line, with root's password set from the `rootpwd` next to it.
 
 The serial console is written to `out/<image>.serial.log`; CI uploads it as
 the `serial-console` artifact.
