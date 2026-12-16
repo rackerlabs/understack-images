@@ -77,7 +77,8 @@ element silently stops working. When an artifact legitimately grows past its
 
 ## Releases
 
-- A release is a maintainer pushing a signed `vYYYY.MM.N` tag on `main`;
+- A release is a member of `understack-dev` pushing a `vYYYY.MM.N` tag on
+  `main` (the `release-tags` ruleset stops anyone else);
   `.github/workflows/release.yaml` checks the tag, builds, tests, attests and
   publishes. Never create releases or upload assets any other way: the
   provenance and the Glance sha512s depend on every file coming from that

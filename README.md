@@ -63,9 +63,7 @@ sha256sum -c SHA256SUMS
 
 **2. Check each file was built by this repo's release workflow, from the
 tagged commit.** The release workflow signs a build provenance attestation
-(SLSA v1) for every file it publishes. The tag itself is signed by the
-maintainer who cut the release (`git tag -v "$TAG"` in a clone, or the
-"Verified" badge on the tag in GitHub).
+(SLSA v1) for every file it publishes.
 
 ```sh
 COMMIT=$(gh api "repos/rackerlabs/understack-images/commits/$TAG" -q .sha)
@@ -188,20 +186,19 @@ the `serial-console` artifact.
 Releases are tagged `vYYYY.MM.N`: year and month (UTC), then a counter that
 starts at 0 each month (`v2026.12.0`, `v2026.12.1`, `v2027.01.0`).
 
-To release, push a signed tag on a commit on `main` that CI passed on:
+To release, push a tag on a commit on `main` that CI passed on:
 
 ```sh
 git fetch origin --tags
 TAG=$(scripts/next-version.sh)              # or pick the version yourself
-git tag -s "$TAG" -m "$TAG" origin/main
+git tag "$TAG" origin/main
 git push origin "$TAG"
 ```
 
-The tag must be signed with a GPG or SSH key added to your GitHub account,
-so GitHub shows it as verified. The release workflow then:
+Only members of `understack-dev` can push `v*` tags (the `release-tags`
+ruleset). The release workflow then:
 
-1. checks the tag: `vYYYY.MM.N`, annotated and signed, verified by GitHub,
-   and on `main`
+1. checks the tag: `vYYYY.MM.N` and on `main`
 2. builds and tests every image, as CI does
 3. writes `SHA256SUMS` and `SHA512SUMS` and signs a build provenance
    attestation for every file
