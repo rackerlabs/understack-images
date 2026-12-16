@@ -5,4 +5,4 @@ set -euo pipefail
 
 prefix="v$(date -u +%Y.%m)."
 last=$(git tag -l "${prefix}*" | sed "s/^${prefix}//" | grep -E '^[0-9]+$' | sort -n | tail -1 || true)
-echo "${prefix}$(( ${last:--1} + 1 ))"
+echo "${prefix}$(( 10#${last:--1} + 1 ))"

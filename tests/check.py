@@ -116,10 +116,14 @@ def ipa_manifest(root: Path) -> dict:
         ]
     for path in root.glob("etc/dib-manifests/dib-manifest-dpkg-*"):
         packages = json.loads(path.read_text())["packages"]
-        out["packages"] = {p["package"]: p["version"] for p in packages}
+        out.setdefault("packages", {}).update(
+            {p["package"]: p["version"] for p in packages}
+        )
     kernels = [p for p in out.get("packages", {}) if re.match(r"linux-image-\d", p)]
     if kernels:
-        out["kernel"] = max(kernels).removeprefix("linux-image-")
+        # Natural order, so 6.12.10 sorts after 6.12.9.
+        newest = max(kernels, key=lambda p: [int(n) for n in re.findall(r"\d+", p)])
+        out["kernel"] = newest.removeprefix("linux-image-")
     return out
 
 
