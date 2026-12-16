@@ -8,7 +8,9 @@ builds the ISO Ironic builds for UEFI virtual media (ironic.common.images):
 esp.img as the El Torito EFI boot image at boot/grub/efiboot.img, the kernel
 and ramdisk at /vmlinuz and /initrd, and Ironic's grub config at
 grub/grub.cfg. The ESP's GRUB (Ubuntu's grubnetx64) only reads that path, so
-Ironic must set [DEFAULT]grub_config_path = grub/grub.cfg.
+Ironic must set [DEFAULT]grub_config_path = grub/grub.cfg. Like Ironic, the
+test sets the ISO's publisher id and passes it as ir_pub_id, so the agent's
+config drive lookup sees there is no config drive and moves on at once.
 
 OVMF boots the ISO as a CD-ROM, shim chains to GRUB, and GRUB loads the IPA.
 The VM has an empty virtio disk and two virtio NICs: one on QEMU user
@@ -48,6 +50,9 @@ import urllib.request
 from pathlib import Path
 
 NODE_UUID = "00000000-0000-4000-8000-000000000001"
+# Ironic gives each boot ISO a random publisher id and passes it as ir_pub_id,
+# so the agent can tell its own ISO from a config drive.
+PUBLISHER_ID = "00000000-0000-4000-8000-000000000002"
 AGENT_TOKEN = "understack-images-boot-test-token-0123456789"
 MAC = "52:54:00:12:34:56"  # on QEMU user networking, with DHCP
 MAC2 = "52:54:00:12:34:57"  # link, but no DHCP server
@@ -162,7 +167,8 @@ def make_iso(
     # The same mkisofs options Ironic uses.
     subprocess.run(
         ["xorriso", "-as", "mkisofs", "-r", "-V", "VMEDIA_BOOT_ISO", "-l",
-         "-e", "boot/grub/efiboot.img", "-no-emul-boot", "-o", str(iso), str(root)],
+         "-publisher", PUBLISHER_ID, "-e", "boot/grub/efiboot.img",
+         "-no-emul-boot", "-o", str(iso), str(root)],
         check=True, capture_output=True,
     )  # fmt: skip
     return iso
@@ -294,6 +300,7 @@ def run(args) -> int:
             "ipa-insecure=1",
             "ipa-debug=1",
             "ipa-disk-wait-attempts=2",  # not 10 x 3s waiting for a root disk
+            f"ir_pub_id={PUBLISHER_ID}",
             *login_argv,
         ])  # fmt: skip
         iso = make_iso(workdir, esp, kernel, initramfs, cmdline)
